@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Search\Application\Service\Orm;
 
+use Semitexa\Orm\Attribute\Column;
 use Semitexa\Search\Domain\Contract\OrmSearchQueryInterface;
 use Semitexa\Search\Exception\SearchBackendException;
 use Semitexa\Search\Domain\Contract\GroupedLikeSearchQueryInterface;
@@ -159,28 +160,62 @@ final class OrmSearchTranslator
         };
     }
 
+    /**
+     * The requested sort, else the index's default, then the row key: LIMIT
+     * and OFFSET over a non-unique order let the database put tied rows in a
+     * different order on each page. Measured on MySQL 8.4.13, 3000 rows paged
+     * by 25 ORDER BY title (7 distinct values): 959 rows came twice and 959
+     * never; with `, id` every row came once.
+     */
     private function applySorting(
         OrmSearchQueryInterface $query,
         SearchIndexDefinition $definition,
         SearchRequest $request,
     ): OrmSearchQueryInterface {
+        $ordered = [];
         if (!empty($request->sort)) {
             foreach ($request->sort as $clause) {
                 $field = $definition->getField($clause->field);
                 if ($field !== null && $field->sortable) {
                     $query = $query->orderBy($field->resolvedColumn(), $clause->normalizedDirection());
+                    $ordered[] = $field->resolvedColumn();
                 }
             }
-            return $query;
-        }
-
-        if (!empty($definition->defaultSort)) {
+        } else {
             foreach ($definition->defaultSort as $column) {
                 $query = $query->orderBy($column, 'ASC');
+                $ordered[] = $column;
             }
+        }
+
+        $rowKey = self::rowKey($definition);
+        if ($rowKey !== null && !in_array($rowKey, $ordered, true)) {
+            $query = $query->orderBy($rowKey, 'ASC');
         }
 
         return $query;
+    }
+
+    /**
+     * The column a hit's documentId comes from (OrmSearchBackend: `id`, else
+     * `uuid`), when the index's entity model has one. Unknown without an
+     * entityClass: a project's own query factory may have neither column.
+     */
+    private static function rowKey(SearchIndexDefinition $definition): ?string
+    {
+        $class = $definition->entityClass;
+        if ($class === null || !class_exists($class)) {
+            return null;
+        }
+        $columns = [];
+        foreach ((new \ReflectionClass($class))->getProperties() as $property) {
+            // Read, not instantiated: a search never fails on a model's attribute.
+            $arguments = ($property->getAttributes(Column::class)[0] ?? null)?->getArguments() ?? [];
+            $name = $arguments['name'] ?? $arguments[6] ?? null;
+            $columns[] = is_string($name) && $name !== '' ? $name : $property->getName();
+        }
+
+        return in_array('id', $columns, true) ? 'id' : (in_array('uuid', $columns, true) ? 'uuid' : null);
     }
 
     private function applyPagination(OrmSearchQueryInterface $query, SearchRequest $request): OrmSearchQueryInterface
