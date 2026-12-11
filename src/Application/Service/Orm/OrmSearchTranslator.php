@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Search\Application\Service\Orm;
 
+use Semitexa\Orm\Attribute\Aggregate;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Search\Domain\Contract\OrmSearchQueryInterface;
 use Semitexa\Search\Exception\SearchBackendException;
@@ -209,8 +210,14 @@ final class OrmSearchTranslator
         }
         $columns = [];
         foreach ((new \ReflectionClass($class))->getProperties() as $property) {
-            // Read, not instantiated: a search never fails on a model's attribute.
-            $arguments = ($property->getAttributes(Column::class)[0] ?? null)?->getArguments() ?? [];
+            // Only a stored column: the ORM stores none for an #[Aggregate] or a
+            // property without #[Column]. Read, not instantiated: a search never
+            // fails on a model's attribute.
+            $column = $property->getAttributes(Column::class)[0] ?? null;
+            if ($column === null || $property->getAttributes(Aggregate::class) !== []) {
+                continue;
+            }
+            $arguments = $column->getArguments();
             $name = $arguments['name'] ?? $arguments[6] ?? null;
             $columns[] = is_string($name) && $name !== '' ? $name : $property->getName();
         }

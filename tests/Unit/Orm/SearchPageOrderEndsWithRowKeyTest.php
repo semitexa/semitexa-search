@@ -53,6 +53,12 @@ final class SearchPageOrderEndsWithRowKeyTest extends TestCase
     }
 
     #[Test]
+    public function an_id_that_is_no_stored_column_does_not_count(): void
+    {
+        self::assertSame([['uuid', 'ASC']], $this->orderFor(RowKeyUuidModel::class));
+    }
+
+    #[Test]
     public function a_model_without_id_uses_its_uuid_column(): void
     {
         self::assertSame([['title', 'ASC'], ['uuid', 'ASC']], $this->orderFor(RowKeyUuidModel::class, [], ['title']));
@@ -93,8 +99,10 @@ final class SearchPageOrderEndsWithRowKeyTest extends TestCase
 #[FromTable(name: 'row_key_items')]
 final class RowKeyIdModel
 {
+    #[Column(type: MySqlType::Int)]
     public int $id = 0;
 
+    #[Column(type: MySqlType::Varchar, length: 64)]
     public string $title = '';
 }
 
@@ -104,7 +112,13 @@ final class RowKeyUuidModel
     #[Column(type: MySqlType::Varchar, length: 36, name: 'uuid')]
     public string $documentUuid = '';
 
+    #[Column(type: MySqlType::Varchar, length: 64)]
     public string $title = '';
+
+    /** No #[Column], as an #[Aggregate] property has none: no stored column, so not the row key. */
+    public int $id = 0;
+
+    public string $note = '';
 }
 
 /** Records the ORDER BY terms the translator asks for. */
