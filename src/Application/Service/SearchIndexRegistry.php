@@ -20,7 +20,7 @@ final class SearchIndexRegistry implements SearchIndexRegistryInterface
     public function get(string $indexName): SearchIndexDefinition
     {
         if (!isset($this->indexes[$indexName])) {
-            throw new SearchIndexNotFoundException($indexName);
+            throw new SearchIndexNotFoundException($indexName, array_keys($this->indexes));
         }
 
         return $this->indexes[$indexName];

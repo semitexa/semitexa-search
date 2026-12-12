@@ -18,6 +18,8 @@ use Semitexa\Search\Exception\SearchBackendException;
 use Semitexa\Search\Exception\SearchValidationException;
 use Semitexa\Search\Application\Service\SearchFilterNormalizer;
 use Semitexa\Search\Application\Service\SearchTextParser;
+use Semitexa\Search\Domain\Model\SearchFieldDefinition;
+use Semitexa\Search\Domain\Model\SearchIndexDefinition;
 use Semitexa\Search\Domain\Model\SearchPlannerTrace;
 use Semitexa\Search\Domain\Model\SearchRequest;
 use Semitexa\Search\Domain\Model\SearchResult;
@@ -54,10 +56,13 @@ final class SearchManager implements SearchManagerInterface
 
         $normalizedFilters = $filterNormalizer->normalize($definition, $request->filters);
         $request = $request->with(filters: $normalizedFilters);
+        self::assertSortable($definition, $request);
 
         if ($this->shouldUsePlanner($definition, $request, $config)) {
             $request = $this->applyPlanner($definition, $request, $config, $planner);
         }
+
+        self::assertQueryHasFields($definition, $request);
 
         if (!$this->backend->supports($definition)) {
             throw new SearchBackendException(
@@ -129,6 +134,51 @@ final class SearchManager implements SearchManagerInterface
         if ($violations !== []) {
             throw SearchValidationException::fromViolations($violations);
         }
+    }
+
+    /**
+     * The request's own sort, before the planner (whose sort its validator
+     * checks): an unknown or unsortable field was passed to the backend,
+     * which ordered by nothing or by a column nobody declared, while an
+     * unknown filter field was refused. Refused the same way, naming the
+     * fields that do sort.
+     */
+    private static function assertSortable(SearchIndexDefinition $definition, SearchRequest $request): void
+    {
+        $sortable = array_map(static fn (SearchFieldDefinition $f): string => $f->name, $definition->sortableFields());
+        $violations = [];
+        foreach ($request->sort as $clause) {
+            $field = $definition->getField($clause->field);
+            if ($field === null) {
+                $violations[] = "Unknown sort field '{$clause->field}' for index '{$definition->name}'";
+            } elseif (!$field->sortable) {
+                $violations[] = "Field '{$clause->field}' is not sortable on index '{$definition->name}'";
+            }
+        }
+        if ($violations !== []) {
+            $violations[] = $sortable === []
+                ? "Index '{$definition->name}' has no sortable field: mark one sortable: true"
+                : "Sortable fields of index '{$definition->name}': " . implode(', ', $sortable);
+            throw SearchValidationException::fromViolations($violations);
+        }
+    }
+
+    /**
+     * Text left to match after the planner, on an index with no searchable
+     * field: the backend had nothing to match it against and listed every
+     * row. After the planner, so a filter-only index whose plan turns the
+     * text into filters still works. A free word through searchText() and a
+     * planner fallback on such an index are refused too.
+     */
+    private static function assertQueryHasFields(SearchIndexDefinition $definition, SearchRequest $request): void
+    {
+        if ($request->query === null || trim($request->query) === '' || $definition->searchableFields() !== []) {
+            return;
+        }
+
+        throw SearchValidationException::fromViolations([
+            "Index '{$definition->name}' has no searchable field, so the query '{$request->query}' cannot be matched: mark a field searchable: true, or search it with filters only",
+        ]);
     }
 
     /** Once per process: a job searches on every message. */
