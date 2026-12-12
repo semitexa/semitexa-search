@@ -108,7 +108,7 @@ final class SearchManagerPlannerTest extends TestCase
             name: 'posts',
             documentType: 'post',
             fields: [
-                new SearchFieldDefinition(name: 'title', type: SearchFieldType::Contains, searchable: true),
+                new SearchFieldDefinition(name: 'title', type: SearchFieldType::Contains, searchable: true, sortable: true),
                 new SearchFieldDefinition(name: 'status', type: SearchFieldType::Enum, filterable: true),
             ],
             scopeMode: SearchScope::Global,
