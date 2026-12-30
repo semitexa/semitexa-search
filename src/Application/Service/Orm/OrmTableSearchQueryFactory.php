@@ -8,11 +8,14 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesServiceContract;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Attribute\SoftDelete;
 use Semitexa\Orm\Attribute\TenantScoped;
+use Semitexa\Orm\Metadata\ColumnMetadata;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Search\Domain\Contract\OrmSearchQueryFactoryInterface;
 use Semitexa\Search\Domain\Contract\OrmSearchQueryInterface;
+use Semitexa\Search\Domain\Enum\SearchFieldType;
 use Semitexa\Search\Domain\Enum\SearchScope;
 use Semitexa\Search\Domain\Model\SearchIndexDefinition;
 use Semitexa\Search\Exception\SearchBackendException;
@@ -60,12 +63,37 @@ final class OrmTableSearchQueryFactory implements OrmSearchQueryFactoryInterface
         return new TableSearchQuery(
             $this->orm->getQueryAdapter(),
             $fromTable->newInstance()->name,
-            // The backslash as an expression, not a literal: '\\' is two
-            // characters under MySQL's NO_BACKSLASH_ESCAPES and failed every search.
-            $this->orm->getDriver() === 'sqlite' ? ' ESCAPE char(92)' : ' ESCAPE CHAR(92 USING utf8mb4)',
-            $columnFor,
-            $softDelete !== null ? self::columnOf($reflection, $softDelete->newInstance()->column) : null,
+            columnFor: $columnFor,
+            softDeleteColumn: $softDelete !== null ? self::columnOf($reflection, $softDelete->newInstance()->column) : null,
+            textColumns: self::textColumns($reflection, $definition),
         );
+    }
+
+    /**
+     * The columns sorted by the alphabet. The model says which they are; of a column it does not
+     * describe, the type of the index's field does. The key is not one of them: it is the last thing
+     * sorted by and has to tell every two rows apart, and to the collation `A1` and `a1` are one.
+     *
+     * @param \ReflectionClass<object> $model
+     * @return list<string>
+     */
+    private static function textColumns(\ReflectionClass $model, SearchIndexDefinition $definition): array
+    {
+        $isText = [];
+        foreach ($definition->fields as $field) {
+            $isText += [$field->resolvedColumn() => !in_array($field->type, [SearchFieldType::Number, SearchFieldType::Date], true)];
+        }
+        foreach ($model->getProperties() as $property) {
+            $column = ($property->getAttributes(Column::class)[0] ?? null)?->newInstance();
+            if ($column !== null) {
+                $name = $column->name ?? $property->getName();
+                $isText[$name] = $property->getAttributes(PrimaryKey::class) === []
+                    && (new ColumnMetadata($property->getName(), $name, $column->type, 'string', $column->nullable))->isText();
+            }
+        }
+
+        // The two names the translator breaks a tie by, whatever the model says of them.
+        return array_keys(array_filter(['id' => false, 'uuid' => false] + $isText));
     }
 
     /** The column a model property is stored in: its #[Column(name:)], or the property name. */

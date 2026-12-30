@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Search\Application\Service\Orm;
 
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Search\Domain\Contract\GroupedLikeSearchQueryInterface;
@@ -34,9 +35,10 @@ final class TableSearchQuery implements OrmSearchQueryInterface, GroupedLikeSear
     private int $offset = 0;
 
     /**
-     * @param string $likeEscape the ESCAPE clause for this dialect (the translator escapes with a backslash; SQLite has no default escape character)
+     * @param string $likeEscape an ESCAPE clause of your own: the patterns then go to the database's own LIKE. Leave it empty: they are matched as the translator writes them, escaped with a backslash, and on SQLite too `музей` finds `Музей`
      * @param array<string, string> $columnFor a column the translator names (tenant_id) => the table's own
      * @param string|null $softDeleteColumn rows with a value there are deleted and never found
+     * @param list<string> $textColumns the table's columns that hold text and are not its key: these are sorted as MySQL's collation has them on every database. Any other is sorted as it is, in its index
      */
     public function __construct(
         private readonly DatabaseAdapterInterface $adapter,
@@ -44,6 +46,7 @@ final class TableSearchQuery implements OrmSearchQueryInterface, GroupedLikeSear
         private readonly string $likeEscape = '',
         private readonly array $columnFor = [],
         ?string $softDeleteColumn = null,
+        private readonly array $textColumns = [],
     ) {
         self::identifier($table);
         if ($softDeleteColumn !== null) {
@@ -53,7 +56,12 @@ final class TableSearchQuery implements OrmSearchQueryInterface, GroupedLikeSear
 
     public function where(string $column, string $operator, mixed $value): static
     {
-        return $this->with('AND', $this->column($column) . ' ' . self::operator($operator) . ' ', $value);
+        $operator = self::operator($operator);
+        $clone = clone $this;
+        $placeholder = $clone->bind($value);
+        $clone->conditions[] = ['AND', $operator === 'LIKE' ? $this->like($column, $placeholder) : $this->column($column) . " {$operator} {$placeholder}"];
+
+        return $clone;
     }
 
     /**
@@ -74,7 +82,7 @@ final class TableSearchQuery implements OrmSearchQueryInterface, GroupedLikeSear
         $clone = clone $this;
         $parts = [];
         foreach ($patternByColumn as $column => $pattern) {
-            $parts[] = $this->column($column) . ' LIKE ' . $clone->bind($pattern) . $this->likeEscape;
+            $parts[] = $this->like($column, $clone->bind($pattern));
         }
         $clone->conditions[] = ['AND', '(' . implode(' OR ', $parts) . ')'];
 
@@ -105,8 +113,12 @@ final class TableSearchQuery implements OrmSearchQueryInterface, GroupedLikeSear
 
     public function orderBy(string $column, string $direction = 'ASC'): static
     {
+        $sorted = $this->column($column);
+        if (in_array($this->columnFor[$column] ?? $column, $this->textColumns, true)) {
+            $sorted = DialectResolver::for($this->adapter)->textOrder($sorted);
+        }
         $clone = clone $this;
-        $clone->order[] = $this->column($column) . (strtoupper($direction) === 'DESC' ? ' DESC' : ' ASC');
+        $clone->order[] = $sorted . (strtoupper($direction) === 'DESC' ? ' DESC' : ' ASC');
 
         return $clone;
     }
@@ -155,12 +167,11 @@ final class TableSearchQuery implements OrmSearchQueryInterface, GroupedLikeSear
         return (int) ($row['n'] ?? 0);
     }
 
-    private function with(string $glue, string $prefix, mixed $value): static
+    private function like(string $column, string $placeholder): string
     {
-        $clone = clone $this;
-        $clone->conditions[] = [$glue, $prefix . $clone->bind($value)];
-
-        return $clone;
+        return $this->likeEscape === ''
+            ? DialectResolver::for($this->adapter)->textLike($this->column($column), $placeholder, '\\')
+            : $this->column($column) . ' LIKE ' . $placeholder . $this->likeEscape;
     }
 
     private function bind(mixed $value): string
