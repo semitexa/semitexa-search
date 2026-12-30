@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\QueryRecorder;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
 use Semitexa\Orm\Attribute\PrimaryKey;
@@ -23,6 +24,7 @@ use Semitexa\Search\Domain\Model\SearchFieldDefinition;
 use Semitexa\Search\Domain\Model\SearchIndexDefinition;
 use Semitexa\Search\Domain\Model\SearchRequest;
 use Semitexa\Search\Domain\Model\SortClause;
+use Semitexa\Search\Exception\SearchBackendException;
 
 /**
  * A search writes its own SQL, past the ORM's queries: SQLite's LIKE folds the case of A-Z alone, and
@@ -114,13 +116,36 @@ final class SearchInUkrainianTest extends TestCase
         self::assertSame('`slug` ASC, `uuid` ASC', $this->orderBy($pages, 'slug'));
     }
 
-    /** What the search asks the database to sort by. */
+    /** The matcher has a limit of its own: the longest query it takes, and the word about one beyond it. */
+    #[Test]
+    public function a_query_longer_than_the_matcher_takes_is_refused_on_sqlite(): void
+    {
+        $this->places('sqlite', ['a' => str_repeat('м', 10_001)]);
+
+        self::assertSame(['a'], $this->found(str_repeat('М', 10_000), SearchMatchStrategy::Prefix));
+        try {
+            $this->found(str_repeat('М', 10_001), SearchMatchStrategy::Prefix);
+            self::fail('a query of 10,001 characters was taken');
+        } catch (SearchBackendException $e) {
+            self::assertStringContainsString('10000 characters at most', (string) $e->getPrevious()?->getMessage());
+        }
+    }
+
+    /** What the search asks the database to sort by. The recorder is one for the process, so it is given back as it was. */
     private function orderBy(SearchIndexDefinition $index, string $field): string
     {
-        $this->orm->enableQueryLog();
-        $this->backend()->search($index, new SearchRequest(index: $index->name, query: null, scope: SearchScope::Global, sort: [new SortClause($field, 'asc')]));
-        $log = $this->orm->drainQueryLog();
-        $this->orm->disableQueryLog();
+        $recorder = new \ReflectionClass(QueryRecorder::class);
+        $before = $recorder->getStaticProperties();
+        $recorder->setStaticPropertyValue('log', []);
+        try {
+            $this->orm->enableQueryLog();
+            $this->backend()->search($index, new SearchRequest(index: $index->name, query: null, scope: SearchScope::Global, sort: [new SortClause($field, 'asc')]));
+            $log = $this->orm->drainQueryLog();
+        } finally {
+            foreach ($before as $name => $value) {
+                $recorder->setStaticPropertyValue($name, $value);
+            }
+        }
         $sql = array_values(array_filter(array_map(static fn (array $entry): string => $entry['sql'], $log), static fn (string $sql): bool => str_contains($sql, 'ORDER BY')))[0];
 
         return (string) preg_replace('/^.* ORDER BY (.*) LIMIT .*$/s', '$1', $sql);
