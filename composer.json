@@ -12,7 +12,7 @@
     "require": {
         "php": "^8.4",
         "semitexa/core": ">=2026.10.29.1052 || dev-master",
-        "semitexa/orm": ">=2026.10.29.1052 || dev-master",
+        "semitexa/orm": ">=2026.12.31.0130 || dev-master",
         "semitexa/tenancy": "*",
         "semitexa/prompt": "*"
     },
@@ -39,7 +39,7 @@
         "semitexa": {
             "floors": {
                 "semitexa/core": "2026.10.29.1052",
-                "semitexa/orm": "next"
+                "semitexa/orm": "2026.12.31.0130"
             }
         }
     },
